@@ -1,0 +1,3 @@
+/node_modules/
+/expenses.db*
+/.env
