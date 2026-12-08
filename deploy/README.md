@@ -9,23 +9,24 @@ Deploy Perako from your workstation to the Ubuntu host that serves `onezeronine.
 
 ## Upload and install a release
 
-Run this from the repo on your workstation. Replace `your-ssh-user` with your server login. The last command opens a shell in the uploaded release directory.
+Run this from the repo on your workstation. Adjust `perako_ssh` if your server login differs. The last command opens a shell in the uploaded release directory.
 
 ```sh
 (
   set -e
   set -o pipefail
-  perako_ssh='your-ssh-user@onezeronine.dev'
+  perako_ssh='onezeronine@onezeronine.dev'
   perako_release="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 
   ssh "$perako_ssh" "mkdir -p 'perako-staging/$perako_release'"
-  COPYFILE_DISABLE=1 tar -cf - server.mjs package.json package-lock.json deploy/nginx/expenses.onezeronine.dev.conf \
+  COPYFILE_DISABLE=1 tar -cf - server.mjs package.json package-lock.json \
+    deploy/nginx/expenses.onezeronine.dev.conf deploy/systemd/perako.service \
     | ssh "$perako_ssh" "tar -xf - -C 'perako-staging/$perako_release'"
   ssh -t "$perako_ssh" "cd 'perako-staging/$perako_release' && exec bash"
 )
 ```
 
-Check the server's Node and npm versions. Use the path printed by `command -v node` for `ExecStart` below.
+Check the server's Node and npm versions and the path to Node.
 
 ```sh
 node --version
@@ -63,33 +64,13 @@ sudo sh -c '
 '
 ```
 
-Save the following as `/etc/systemd/system/perako.service`. Replace `/usr/bin/node` if the server uses a different absolute path. `StateDirectory` creates the persistent SQLite directory with access for the service user. [systemd service execution settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#RuntimeDirectory=)
-
-```ini
-[Unit]
-Description=Perako expense MCP server
-After=network.target
-
-[Service]
-User=perako
-Group=perako
-WorkingDirectory=/opt/perako/current
-EnvironmentFile=/etc/perako/perako.env
-StateDirectory=perako
-StateDirectoryMode=0700
-UMask=0077
-ExecStart=/usr/bin/node /opt/perako/current/server.mjs
-Restart=on-failure
-RestartSec=3s
-
-[Install]
-WantedBy=multi-user.target
-```
+Install [the Perako service unit](systemd/perako.service) from the current release. It uses Node from systemd's standard binary search path, which includes `/usr/bin` and `/usr/local/bin`. If Node is installed elsewhere, put its absolute path in the unit's `ExecStart` before installing the file. [systemd command lines](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#Command%20lines)
 
 ```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now perako
-curl -fsS --retry 3 --retry-connrefused http://127.0.0.1:3000/healthz
+sudo install -m 0644 /opt/perako/current/deploy/systemd/perako.service /etc/systemd/system/perako.service &&
+  sudo systemctl daemon-reload &&
+  sudo systemctl enable --now perako.service &&
+  curl -fsS --retry 3 --retry-connrefused http://127.0.0.1:3000/healthz
 ```
 
 ## Enable HTTPS
@@ -121,7 +102,7 @@ If a check fails, view Perako's logs with `sudo journalctl -u perako -n 50 --no-
 
 ## Update or roll back manually
 
-Before updating, record the current release path with `readlink /opt/perako/current`. Repeat the upload and install steps for the new release, then run `sudo systemctl restart perako` and repeat the verification checks. If the Nginx config changed, copy it into `sites-available` again and run `sudo nginx -t && sudo systemctl reload nginx`.
+Before updating, record the current release path with `readlink /opt/perako/current`. Repeat the upload and install steps for the new release. If `perako.service` changed, install the new unit and run `sudo systemctl daemon-reload`. Then run `sudo systemctl restart perako` and repeat the verification checks. If the Nginx config changed, copy it into `sites-available` again and run `sudo nginx -t && sudo systemctl reload nginx`.
 
 To roll back, replace the example path below with the previous release path you recorded. The service continues to use `/var/lib/perako/expenses.db`.
 

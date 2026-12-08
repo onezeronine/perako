@@ -1,0 +1,18 @@
+[Unit]
+Description=Perako expense MCP server
+After=network.target
+
+[Service]
+User=perako
+Group=perako
+WorkingDirectory=/opt/perako/current
+EnvironmentFile=/etc/perako/perako.env
+StateDirectory=perako
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=node /opt/perako/current/server.mjs
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target
