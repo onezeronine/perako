@@ -15,17 +15,82 @@ const database = new DatabaseSync(process.env.PERAKO_DB_PATH ?? 'expenses.db', {
 database.exec(`
   CREATE TABLE IF NOT EXISTS expenses (
     id INTEGER PRIMARY KEY,
-    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
-    currency TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    credit INTEGER CHECK (credit > 0),
+    debit INTEGER CHECK (debit > 0),
     description TEXT NOT NULL,
-    spent_on TEXT NOT NULL
+    category TEXT,
+    comments TEXT,
+    currency TEXT NOT NULL,
+    CHECK ((credit IS NULL) <> (debit IS NULL))
   ) STRICT
 `);
-const insertExpense = database.prepare(`
-  INSERT INTO expenses (amount_minor, currency, description, spent_on)
-  VALUES (?, ?, ?, ?)
+const insertTransaction = database.prepare(`
+  INSERT INTO expenses (timestamp, credit, debit, description, category, comments, currency)
+  VALUES (?, ?, ?, ?, ?, ?, ?)
   RETURNING id
 `);
+const selectTransactions = database.prepare(`
+  SELECT timestamp, credit, debit, description, category, comments, currency
+  FROM expenses
+  ORDER BY timestamp, id
+`);
+
+const amountSchema = z.int().positive();
+const currencySchema = z.string().regex(/^[A-Z]{3}$/).describe('Uppercase three-letter currency code.');
+const descriptionSchema = z.string().trim().min(1);
+const dateSchema = z.iso.date().describe('Date of the transaction in YYYY-MM-DD format.');
+const resultSchema = z.object({ id: z.int().positive() });
+
+function saveTransaction({ timestamp, credit, debit, description, category, comments, currency }, label) {
+  const { id } = insertTransaction.get(
+    timestamp,
+    credit ?? null,
+    debit ?? null,
+    description,
+    category ?? null,
+    comments ?? null,
+    currency,
+  );
+  return {
+    content: [{ type: 'text', text: `Saved ${label} ${id}.` }],
+    structuredContent: { id },
+  };
+}
+
+function formatAmount(amount, fractionDigits) {
+  if (amount === null) return '';
+
+  const digits = String(amount).padStart(fractionDigits + 1, '0');
+  if (fractionDigits === 0) return digits;
+  return `${digits.slice(0, -fractionDigits)}.${digits.slice(-fractionDigits)}`;
+}
+
+function escapeCsvField(value) {
+  const text = value ?? '';
+  // Keep spreadsheet applications from treating text cells as formulas.
+  const cell = /^(?:[\t\r\n]|\s*[=+@＝＋－＠-])/u.test(text) ? `'${text}` : text;
+  return /[",\r\n]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
+}
+
+function exportTransactionsCsv() {
+  const lines = ['Timestamp,Credit,Debit,Description,Category,Comments,Currency'];
+  for (const { timestamp, credit, debit, description, category, comments, currency } of selectTransactions.iterate()) {
+    const formatter = new Intl.NumberFormat('en', { style: 'currency', currency });
+    const { maximumFractionDigits } = formatter.resolvedOptions();
+    const fields = [
+      timestamp,
+      formatAmount(credit, maximumFractionDigits),
+      formatAmount(debit, maximumFractionDigits),
+      description,
+      category,
+      comments,
+      currency,
+    ];
+    lines.push(fields.map(escapeCsvField).join(','));
+  }
+  return `${lines.join('\r\n')}\r\n`;
+}
 
 const mcpHandler = createMcpHandler(() => {
   const mcp = new McpServer({ name: 'perako', version: '0.1.0' });
@@ -34,20 +99,54 @@ const mcpHandler = createMcpHandler(() => {
     {
       description: 'Save an expense and return its ID.',
       inputSchema: z.object({
-        amount_minor: z.int().positive().describe('Amount in minor units, such as 17500 for PHP 175.00.'),
-        currency: z.string().regex(/^[A-Z]{3}$/).describe('Uppercase three-letter currency code.'),
-        description: z.string().trim().min(1),
-        spent_on: z.iso.date().describe('Date of the expense in YYYY-MM-DD format.'),
+        amount_minor: amountSchema.describe('Amount in minor units, such as 17500 for PHP 175.00.'),
+        currency: currencySchema,
+        description: descriptionSchema,
+        spent_on: dateSchema,
       }),
-      outputSchema: z.object({ id: z.int().positive() }),
+      outputSchema: resultSchema,
     },
-    async ({ amount_minor, currency, description, spent_on }) => {
-      const { id } = insertExpense.get(amount_minor, currency, description, spent_on);
-      return {
-        content: [{ type: 'text', text: `Saved expense ${id}.` }],
-        structuredContent: { id },
-      };
+    async ({ amount_minor, currency, description, spent_on }) => saveTransaction(
+      { timestamp: spent_on, debit: amount_minor, description, currency },
+      'expense',
+    ),
+  );
+  mcp.registerTool(
+    'add_transaction',
+    {
+      description: 'Record a credit or debit and return its ID. Supply exactly one amount in minor units.',
+      inputSchema: z.object({
+        timestamp: dateSchema,
+        credit: amountSchema.nullish().describe('Money received. For example, 17500 is PHP 175.00.'),
+        debit: amountSchema.nullish().describe('Money paid. For example, 17500 is PHP 175.00.'),
+        description: descriptionSchema,
+        category: z.string().trim().min(1).nullish(),
+        comments: z.string().trim().nullish(),
+        currency: currencySchema.default('PHP'),
+      }).refine(
+        ({ credit, debit }) => (credit == null) !== (debit == null),
+        { message: 'Supply exactly one of credit or debit.' },
+      ),
+      outputSchema: resultSchema,
     },
+    async (transaction) => saveTransaction(transaction, 'transaction'),
+  );
+  mcp.registerTool(
+    'export_transactions_csv',
+    {
+      description: 'Export all transactions in date order as transactions.csv.',
+      annotations: { readOnlyHint: true },
+    },
+    async () => ({
+      content: [{
+        type: 'resource',
+        resource: {
+          uri: 'perako://exports/transactions.csv',
+          mimeType: 'text/csv',
+          text: exportTransactionsCsv(),
+        },
+      }],
+    }),
   );
   return mcp;
 });
