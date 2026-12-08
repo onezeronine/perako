@@ -1,9 +1,16 @@
 import { timingSafeEqual } from 'node:crypto';
+import { loadEnvFile } from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
 import { hostHeaderValidation, originValidation, toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import express from 'express';
 import { z } from 'zod';
+
+try {
+  loadEnvFile();
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
 
 const token = process.env.PERAKO_MCP_TOKEN;
 if (!token || /\s/.test(token)) {
