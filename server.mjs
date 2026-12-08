@@ -1,8 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
-import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { hostHeaderValidation, originValidation, toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
+import express from 'express';
 import { z } from 'zod';
 
 const token = process.env.PERAKO_MCP_TOKEN;
@@ -176,35 +176,37 @@ function sendJson(response, statusCode, body, headers = {}) {
   response.end(JSON.stringify(body));
 }
 
-const server = createServer((request, response) => {
-  const [path] = request.url.split('?', 1);
+const app = express();
+app.enable('case sensitive routing');
+app.enable('strict routing');
+app.disable('x-powered-by');
 
-  if (path === '/mcp') {
-    if (!validateHost(request, response) || !validateOrigin(request, response)) return;
-    if (!isAuthorized(request.headers.authorization)) {
-      return sendJson(response, 401, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
-    }
-    void handleMcp(request, response);
-    return;
+app.all('/mcp', (request, response, next) => {
+  if (!validateHost(request, response) || !validateOrigin(request, response)) return;
+  if (!isAuthorized(request.headers.authorization)) {
+    return sendJson(response, 401, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
   }
+  next();
+}, (request, response) => handleMcp(request, response));
 
-  if (path !== '/' && path !== '/healthz') {
-    return sendJson(response, 404, { error: 'Not found' });
-  }
+app.all(['/', '/healthz'], (request, response, next) => {
   if (request.method !== 'GET') {
     return sendJson(response, 405, { error: 'Method not allowed' }, { Allow: 'GET' });
   }
-  if (path === '/healthz') {
-    try {
-      database.prepare('SELECT 1 FROM expenses LIMIT 1').get();
-    } catch {
-      return sendJson(response, 503, { status: 'unhealthy' });
-    }
+  next();
+});
+app.get('/', (_request, response) => sendJson(response, 200, { status: 'ok' }));
+app.get('/healthz', (_request, response) => {
+  try {
+    database.prepare('SELECT 1 FROM expenses LIMIT 1').get();
+  } catch {
+    return sendJson(response, 503, { status: 'unhealthy' });
   }
-
   sendJson(response, 200, { status: 'ok' });
 });
+app.use((_request, response) => sendJson(response, 404, { error: 'Not found' }));
 
-server.listen(Number(process.env.PERAKO_PORT ?? 3000), '127.0.0.1', () => {
+const server = app.listen(Number(process.env.PERAKO_PORT ?? 3000), '127.0.0.1', (error) => {
+  if (error) throw error;
   console.log(`Perako is listening on http://127.0.0.1:${server.address().port}`);
 });
